@@ -85,51 +85,146 @@ impl Storage {
             fs::create_dir_all(p).map_err(|e| format!("create {}: {e}", p.display()))?;
         }
 
-        // A fixed ".tmp" suffix collides with a target file that already
-        // ends in ".tmp" (the temp file would BE the target: the existing
-        // file gets truncated, then removed, and the rename fails).  The
-        // PID suffix keeps the temp name distinct from the target.
-        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-        {
-            let mut opts = fs::OpenOptions::new();
-            opts.write(true).create(true).truncate(true);
-            // Draft temp file starts owner-only so content never sits world-readable
-            // even between create and the final rename.
-            #[cfg(unix)]
-            if private {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut f = opts.open(&tmp).map_err(|e| {
-                format!(
-                    "could not write temporary file {}: {e}",
-                    tmp.display()
-                )
-            })?;
-            f.write_all(content.as_bytes())
-                .map_err(|e| format!("write {}: {e}", tmp.display()))?;
-            f.sync_all()
-                .map_err(|e| format!("sync {}: {e}", tmp.display()))?;
-        }
-
-        if path.exists() {
-            fs::remove_file(path).map_err(|e| {
-                let _ = fs::remove_file(&tmp);
-                format!("could not replace {}: {e}", path.display())
-            })?;
-        }
-
-        fs::rename(&tmp, path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("could not finalize save to {}: {e}", path.display())
-        })?;
-
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
         if private {
-            set_mode(path, 0o600).map_err(|e| {
-                format!("could not restrict {}: {e}", path.display())
-            })?;
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
 
-        Ok(())
+        // The PID distinguishes the temporary name from a .tmp target.
+        // Exclusive creation protects existing siblings, including stale
+        // files from a previous use of the same PID.
+        let pid = std::process::id();
+        for attempt in 0..64 {
+            let tmp = if attempt == 0 {
+                path.with_extension(format!("tmp.{pid}"))
+            } else {
+                path.with_extension(format!("tmp.{pid}.{attempt}"))
+            };
+            let mut file = match opts.open(&tmp) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "could not write temporary file {}: {e}",
+                        tmp.display()
+                    ))
+                }
+            };
+
+            let written = (|| -> std::io::Result<()> {
+                if private {
+                    // Apply the requested owner permissions before publishing,
+                    // even if a restrictive umask removed one at creation.
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+                    }
+                }
+                file.write_all(content.as_bytes())?;
+                file.sync_all()
+            })();
+            drop(file);
+            // Only replace the destination once the new file is ready.
+            // Never unlink the old draft first, even on a failed rename.
+            if let Err(e) = written.and_then(|_| fs::rename(&tmp, path)) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("could not save {}: {e}", path.display()));
+            }
+            return Ok(());
+        }
+        Err(format!("no free temporary file for {}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_dir(case: &str) -> PathBuf {
+        let name = format!("tmptxt-test-{case}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn tmp_export_preserves_existing_siblings() {
+        let dir = test_dir("export");
+        let target = dir.join("notes.tmp");
+        let sibling = target.with_extension(format!("tmp.{}", std::process::id()));
+        let storage = Storage {
+            draft_path: dir.join("default.txt"),
+        };
+        fs::write(&target, "old export").unwrap();
+        fs::write(&sibling, "unrelated").unwrap();
+        storage.save_as(&target, "replacement").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "replacement");
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), "unrelated");
+        assert!(!storage.draft_path.exists());
+        fs::remove_file(target).unwrap();
+        fs::remove_file(sibling).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn exhausted_temporary_names_leave_the_draft_intact() {
+        let dir = test_dir("full");
+        let storage = Storage {
+            draft_path: dir.join("default.txt"),
+        };
+        fs::write(&storage.draft_path, "original").unwrap();
+        let pid = std::process::id();
+        let occupied = std::iter::once(dir.join(format!("default.tmp.{pid}")))
+            .chain((1..64).map(|i| dir.join(format!("default.tmp.{pid}.{i}"))))
+            .collect::<Vec<_>>();
+        for path in &occupied {
+            fs::write(path, "occupied").unwrap();
+        }
+        assert!(storage.save_draft("new").is_err());
+        assert_eq!(storage.load_draft().unwrap(), "original");
+        for path in occupied {
+            assert_eq!(fs::read_to_string(&path).unwrap(), "occupied");
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_file(storage.draft_path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_replacement_cleans_up_its_temporary_file() {
+        let dir = test_dir("cleanup");
+        let target = dir.join("existing.tmp");
+        fs::create_dir(&target).unwrap();
+        let storage = Storage {
+            draft_path: dir.join("default.txt"),
+        };
+        assert!(storage.save_as(&target, "draft").is_err());
+        assert!(target.is_dir());
+        fs::remove_dir(target).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_draft_replacement_keeps_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("private");
+        let storage = Storage {
+            draft_path: dir.join("default.txt"),
+        };
+        storage.save_draft("first").unwrap();
+        storage.save_draft("second").unwrap();
+        assert_eq!(storage.load_draft().unwrap(), "second");
+        let mode = fs::metadata(&storage.draft_path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        fs::remove_file(storage.draft_path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }
