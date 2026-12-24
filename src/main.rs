@@ -111,13 +111,10 @@ fn run_app(
 
     loop {
         if signals::take_interrupt() {
-            // Same policy as Esc: a failed exit-save keeps the draft alive in
-            // RAM (red SaveFailed status); the user can fix the issue and
-            // press Ctrl+C again, or force-quit via the terminal.
-            if app.flush_draft(&storage, true).is_err() {
-                continue;
+            app.request_quit(&storage);
+            if app.should_quit {
+                break;
             }
-            break;
         }
 
         // Editor text is painted outside ratatui's buffer, so ratatui cannot clear it.
@@ -160,12 +157,10 @@ fn run_app(
             }
         }
 
-        app.tick_autosave(&storage)?;
-
         if app.should_quit {
-            app.flush_draft(&storage, true)?;
             break;
         }
+        app.tick_autosave(&storage)?;
     }
 
     Ok(())

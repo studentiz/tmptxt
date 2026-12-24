@@ -8,6 +8,13 @@ use crate::app::{App, Mode, SaveState};
 use crate::storage::Storage;
 
 pub fn handle_key(app: &mut App, key: KeyEvent, storage: &Storage) -> Result<(), String> {
+    // In raw mode Ctrl+C can arrive as a key event instead of SIGINT.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C'))
+    {
+        app.request_quit(storage);
+        return Ok(());
+    }
+
     match std::mem::replace(&mut app.mode, Mode::Editing) {
         Mode::SaveAs { mut input } => {
             match key.code {
@@ -96,13 +103,7 @@ fn edit_width(app: &App) -> u16 {
 
 fn handle_editing(app: &mut App, key: KeyEvent, storage: &Storage) -> Result<(), String> {
     if key.code == KeyCode::Esc {
-        // A failed exit-save must not lose the in-RAM draft: stay in the
-        // editor (red SaveFailed status) so the user can fix the issue and
-        // press Esc again.  Force-quit is always possible via the terminal.
-        if app.flush_draft(storage, true).is_err() {
-            return Ok(());
-        }
-        app.should_quit = true;
+        app.request_quit(storage);
         return Ok(());
     }
 
@@ -187,20 +188,49 @@ mod tests {
         }
     }
 
-    /// An exit-save failure must not quit: the in-RAM draft must stay alive
-    /// (red SaveFailed status) so the user can fix the issue and retry.
+    fn unwritable_storage() -> Storage {
+        // The test binary is a regular file on all supported platforms.
+        Storage {
+            draft_path: std::env::current_exe().unwrap().join("draft.txt"),
+        }
+    }
+
     #[test]
     fn esc_with_failing_save_stays_in_the_editor() {
-        let mut app = App::new(PathBuf::from("/tmp/draft.txt"), "hello".to_string());
+        let storage = unwritable_storage();
+        let mut app = App::new(storage.draft_path.clone(), "hello".to_string());
         app.mark_dirty();
-        // Path whose parent is not a directory: every write attempt fails
-        // deterministically (ENOTDIR), for any user.
-        let storage = Storage {
-            draft_path: PathBuf::from("/dev/stdin/x.txt"),
-        };
         handle_key(&mut app, press(KeyCode::Esc), &storage).unwrap();
         assert!(!app.should_quit, "must not quit when the exit-save fails");
         assert!(matches!(app.save_state, SaveState::SaveFailed(_)));
         assert!(app.mode.is_editing());
+        assert!(app.dirty);
+        assert_eq!(app.editor.to_text(), "hello");
+    }
+
+    #[test]
+    fn clean_exit_does_not_require_write_access() {
+        let storage = unwritable_storage();
+        let mut app = App::new(storage.draft_path.clone(), "hello".into());
+        handle_key(&mut app, press(KeyCode::Esc), &storage).unwrap();
+        assert!(app.should_quit);
+        assert_eq!(app.save_state, SaveState::Saved);
+    }
+
+    #[test]
+    fn ctrl_c_in_raw_mode_never_inserts_a_character() {
+        let storage = unwritable_storage();
+        for dirty in [false, true] {
+            let mut app = App::new(storage.draft_path.clone(), "hello".into());
+            if dirty {
+                app.mark_dirty();
+            }
+            let mut key = press(KeyCode::Char('c'));
+            key.modifiers = KeyModifiers::CONTROL;
+            handle_key(&mut app, key, &storage).unwrap();
+            assert_eq!(app.editor.to_text(), "hello");
+            assert_eq!(app.should_quit, !dirty);
+            assert_eq!(app.dirty, dirty);
+        }
     }
 }
