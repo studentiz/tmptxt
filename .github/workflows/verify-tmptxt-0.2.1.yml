@@ -1,4 +1,4 @@
-name: Verify tmptxt 0.2.1 with the public Homebrew tap
+name: Verify brew update and upgrade on macOS 15
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions: {}
 
 jobs:
   upgrade:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       HOMEBREW_NO_ANALYTICS: "1"
@@ -23,11 +23,17 @@ jobs:
         run: |
           set -euo pipefail
           brew --version
+          sw_vers
           uname -m
           brew tap studentiz/tap
           tap="$(brew --repository studentiz/tap)"
           git -C "$tap" fetch --depth=2 origin main
-          git -C "$tap" checkout -q -b test-previous-tap 56b369478c1bc110a80aad0fa38917d3ac1cdc64
+          # Reproduce a local tap last refreshed at v0.2.0 on this disposable runner.
+          old=56b369478c1bc110a80aad0fa38917d3ac1cdc64
+          current=84f5a1594764665d26bc81e23c9156574fe3f9e7
+          test "$(git -C "$tap" rev-parse HEAD)" = "$current"
+          git -C "$tap" switch -q -C main "$old"
+          git -C "$tap" update-ref refs/remotes/origin/main "$old" "$current"
           test "$(git -C "$tap" rev-parse HEAD:Formula/tmptxt.rb)" = '2be1ffe5bd0ac52adff3793c53b969d741bf2446'
           if brew help trust >/dev/null 2>&1; then
             brew trust --formula studentiz/tap/tmptxt
@@ -45,9 +51,13 @@ jobs:
           printf 'preserve this draft\n' > "$draft"
           cp "$draft" "$RUNNER_TEMP/expected.txt"
           tap="$(brew --repository studentiz/tap)"
-          git -C "$tap" pull --ff-only origin main
+          brew update
+          brew --version
           test "$(git -C "$tap" rev-parse HEAD)" = '84f5a1594764665d26bc81e23c9156574fe3f9e7'
           test "$(git -C "$tap" rev-parse HEAD:Formula/tmptxt.rb)" = 'bb8681e2f9fbbf2b8b837afbae76a484e2cff5f8'
+          if brew help trust >/dev/null 2>&1; then
+            brew trust --formula studentiz/tap/tmptxt
+          fi
           brew upgrade tmptxt
           tmptxt --version
           test "$(tmptxt --version)" = 'tmptxt 0.2.1'
