@@ -552,4 +552,22 @@ mod tests {
         assert!(painted.contains("a [2Jb c"), "control chars must render as spaces");
         assert!(!painted.contains("\u{1b}[2J"), "ESC sequence must not leak raw");
     }
+
+    #[test]
+    fn control_placeholders_count_toward_cursor_and_wrapping() {
+        for control in ['\x07', '\t', '\r', '\x1b', '\u{85}'] {
+            let text = format!("0123{control}456789");
+            let mut app = App::new(PathBuf::from("unused"), text.clone());
+            app.editor_area = (0, 4, 10, 1);
+            app.editor.cursor_col = 5;
+            assert_eq!(cursor_xy(Rect::new(0, 4, 10, 1), &app), Some((5, 4)));
+            assert_eq!(wrap_line(&text, 10), vec![(0, 10), (10, 11)]);
+            let mut out = Vec::new();
+            raw_render_editor(&mut out, &mut app).unwrap();
+            let painted = String::from_utf8(out).unwrap();
+            assert!(painted.contains("0123 45678"));
+            assert!(!painted.contains("0123 456789"));
+            assert_eq!(app.editor.to_text(), text);
+        }
+    }
 }
