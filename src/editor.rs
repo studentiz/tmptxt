@@ -403,6 +403,12 @@ fn cluster_width(cluster: &str) -> usize {
     }
     let base = chars[0];
 
+    // raw_render_editor prints one space per control character. Count
+    // those cells here as well so wrapping and cursor placement agree.
+    if base.is_control() {
+        return chars.len();
+    }
+
     // A flag (two regional indicators) renders as one 2-cell glyph.
     if chars.len() == 2 && is_regional_indicator(base) && is_regional_indicator(chars[1]) {
         return 2;

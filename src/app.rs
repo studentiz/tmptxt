@@ -101,6 +101,12 @@ impl App {
         self.mark_dirty();
     }
 
+    /// A clean buffer needs no write. A failed save leaves the editor open
+    /// with the error visible and the unsaved text available for export.
+    pub fn request_quit(&mut self, storage: &Storage) {
+        self.should_quit = !self.dirty || self.flush_draft(storage, true).is_ok();
+    }
+
     /// Periodic autosave: dirty flag + timer (does not write on every keystroke).
     pub fn tick_autosave(&mut self, storage: &Storage) -> Result<(), String> {
         if !self.dirty {
@@ -113,7 +119,13 @@ impl App {
         if since.elapsed() < AUTOSAVE_INTERVAL {
             return Ok(());
         }
-        self.flush_draft(storage, false)
+        // A failed autosave must NOT kill the session: the draft still lives
+        // in RAM.  flush_draft already records SaveState::SaveFailed (red
+        // status bar); re-arm the debounce and keep editing, retrying later.
+        if self.flush_draft(storage, false).is_err() {
+            self.dirty_since = Some(Instant::now());
+        }
+        Ok(())
     }
 
     /// Writes the default draft if dirty, or when `force` is true.
@@ -149,5 +161,26 @@ impl App {
         } else if cursor_vrow >= self.scroll_row + v {
             self.scroll_row = cursor_vrow.saturating_sub(v.saturating_sub(1));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_autosave_preserves_changes_and_rearms_timer() {
+        let storage = Storage {
+            draft_path: std::env::current_exe().unwrap().join("draft.txt"),
+        };
+        let mut app = App::new(storage.draft_path.clone(), "draft".into());
+        app.mark_dirty();
+        let before = Instant::now();
+        app.dirty_since = Some(before - AUTOSAVE_INTERVAL);
+        app.tick_autosave(&storage).unwrap();
+        assert!(app.dirty && !app.should_quit);
+        assert_eq!(app.editor.to_text(), "draft");
+        assert!(matches!(app.save_state, SaveState::SaveFailed(_)));
+        assert!(app.dirty_since.unwrap() >= before);
     }
 }
