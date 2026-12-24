@@ -30,9 +30,20 @@
 brew install studentiz/tap/tmptxt
 ```
 
-> [!IMPORTANT]
-> No Rust, no Git, no compiling — Homebrew fetches the source, builds it, and puts
-> `tmptxt` on your PATH automatically. Works on **macOS (Apple Silicon & Intel)** and
+To upgrade an existing Homebrew installation and check the version, run the following commands.
+
+```bash
+brew update
+brew upgrade tmptxt
+tmptxt --version
+```
+
+> [!TIP]
+> If Homebrew reports an untrusted formula, review the [formula](https://github.com/studentiz/homebrew-tap/blob/main/Formula/tmptxt.rb),
+> then run `brew trust --formula studentiz/tap/tmptxt` and retry the command.
+>
+> Homebrew installs Rust if needed, builds tmptxt from source and puts the command
+> on your PATH. Works on **macOS (Apple Silicon & Intel)** and
 > on **Linux** via [Homebrew-on-Linux](https://docs.brew.sh/Homebrew-on-Linux).
 >
 > On **Windows**, or prefer not to use Homebrew? The manual install below works everywhere.
