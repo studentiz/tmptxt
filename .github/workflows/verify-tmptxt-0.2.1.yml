@@ -1,4 +1,4 @@
-name: Verify tmptxt upgrades with stock Homebrew on Linux
+name: Verify brew update and upgrade on macOS 15 (Intel)
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions: {}
 
 jobs:
   upgrade:
-    runs-on: ubuntu-24.04
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env:
       HOMEBREW_NO_ANALYTICS: "1"
@@ -22,8 +22,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           brew --version
+          sw_vers
           uname -m
           brew tap studentiz/tap
           tap="$(brew --repository studentiz/tap)"
@@ -45,8 +45,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          draft="${XDG_DATA_HOME:-$HOME/.local/share}/tmptxt/default.txt"
+          draft="$HOME/Library/Application Support/org.tmptxt.tmptxt/default.txt"
           mkdir -p "$(dirname "$draft")"
           test ! -e "$draft"
           printf 'preserve this draft\n' > "$draft"
